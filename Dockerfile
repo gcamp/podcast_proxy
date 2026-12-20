@@ -1,4 +1,5 @@
-FROM python:3.13.5-slim AS builder
+# 3.13 rather than a patch release, so each rebuild picks up the latest fixes
+FROM python:3.13-slim AS builder
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy
 WORKDIR /app
 
@@ -13,7 +14,7 @@ COPY . /app
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev
 
-FROM python:3.13.5-slim
+FROM python:3.13-slim
 WORKDIR /app
 
 RUN apt-get update && apt-get install -y libmagic1 ffmpeg && rm -rf /var/lib/apt/lists/*
