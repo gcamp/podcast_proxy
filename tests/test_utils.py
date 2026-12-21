@@ -298,3 +298,13 @@ def test_safe_get_lets_the_caller_override_the_timeout(stub_dns):
     safe_get(session, "https://cdn.example.com/ep1.mp3", timeout=(1, 2))
 
     assert session.get.call_args.kwargs["timeout"] == (1, 2)
+
+
+def test_safe_get_follows_a_six_hop_tracking_chain(stub_dns):
+    """Real Omny episodes redirect 6 times (pdrl.fm, podtrac, swap.fm, omny, triton x2)"""
+    hops = [redirect_to(f"https://hop{i}.example/ep.mp3") for i in range(6)]
+    session = session_returning(*hops, final_response())
+
+    safe_get(session, "https://start.example/ep.mp3")
+
+    assert len(session.get.call_args_list) == 7
