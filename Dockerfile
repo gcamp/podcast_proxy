@@ -1,6 +1,9 @@
 # 3.13 rather than a patch release, so each rebuild picks up the latest fixes
 FROM python:3.13-slim AS builder
-ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy
+# Never download a Python: the venv must use the base image's interpreter, the
+# only one present in the final stage. A downloaded one stays in the builder and
+# leaves the venv's scripts pointing at nothing.
+ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
 WORKDIR /app
 
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
