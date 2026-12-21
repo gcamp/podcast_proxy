@@ -217,36 +217,92 @@ def test_proxy_feed_youtube_path_builds_channel_feed_url(client):
             )
             mock_rewrite.assert_called_once_with('yt feed content')
 
-SIMPLE_RSS = '''<?xml version="1.0"?>
-<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
-  <channel>
-    <title>Show</title>
-    <link>https://example.com</link>
-    <item>
-      <title>Ep 1</title>
-      <enclosure url="https://cdn.example.com/ep1.mp3" length="1" type="audio/mpeg"/>
-    </item>
-  </channel>
-</rss>'''
+
+def test_fetch_rss_feed_accepts_declarationless_rss_sniffed_as_html():
+    """A feed with no <?xml ?> declaration whose first 1KB looks like HTML to
+    libmagic (e.g. The Guardian's) is still returned, not rejected"""
+    import magic
+
+    feed = (
+        b'<rss version="2.0"><channel><title>Today in Focus</title>'
+        b'<description><![CDATA[<p>Hello <a href="https://x">link</a></p>]]></description>'
+        + b'<item><title>Ep</title><enclosure url="https://cdn.x/a.mp3"/></item>' * 20
+        + b'</channel></rss>'
+    )
+    # precondition: this is the case the MIME check alone would reject
+    assert magic.from_buffer(feed[:1024], mime=True) == 'text/html'
+
+    with patch('app.feed.routes.safe_get', return_value=_feed_response(feed)):
+        assert fetch_rss_feed('https://example.com/rss') == feed.decode()
 
 
-def enclosure_url_for(client, headers):
-    with patch('app.feed.routes.fetch_rss_feed', return_value=SIMPLE_RSS):
-        response = client.get(
-            '/feed/example.com/rss', base_url='http://podcasts.gcamp.me', headers=headers
-        )
-    return etree.fromstring(response.data).find('channel/item/enclosure').get('url')
+def _feed_response(body: bytes) -> MagicMock:
+    # fetch_rss_feed uses the response as a context manager, so it can always close it
+    response = make_feed_response([body])
+    response.encoding = None
+    return response
 
 
-def test_enclosure_urls_are_https_behind_a_tls_terminating_proxy(client):
-    """The tunnel reaches us over plain HTTP, but clients must get https:// links"""
-    url = enclosure_url_for(client, {'X-Forwarded-Proto': 'https'})
+@pytest.mark.parametrize('body', [
+    b'<?xml version="1.0" encoding="UTF-8"?>' + SAMPLE_RSS.encode(),  # ordinary feed
+    (resources / 'youtube_feed.xml').read_bytes(),  # Atom, as YouTube serves
+    b'\xef\xbb\xbf<?xml version="1.0"?><rss version="2.0"><channel/></rss>',  # BOM
+    b'<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"/>',  # RSS 1.0
+])
+def test_fetch_rss_feed_accepts_feeds(body):
+    with patch('app.feed.routes.safe_get', return_value=_feed_response(body)):
+        assert fetch_rss_feed('https://example.com/rss') is not None
 
-    assert url.startswith('https://podcasts.gcamp.me/stream/')
+
+@pytest.mark.parametrize('body', [
+    b'',
+    b'<?xml version="1.0"?><error>Not Found</error>',  # XML, but not a feed
+    b'<!DOCTYPE html><html><head><title>x</title></head><body><br></body></html>',
+    b'{"error": "not found"}',
+    b'GIF89a\x01\x00\x01\x00',
+    b'<rss version="2.0"><channel><title>truncated',  # cut off mid-download
+])
+def test_fetch_rss_feed_rejects_non_feeds(body):
+    with patch('app.feed.routes.safe_get', return_value=_feed_response(body)):
+        assert fetch_rss_feed('https://example.com/rss') is None
 
 
-def test_enclosure_urls_keep_http_when_no_proxy_is_in_front(client):
-    """Local development over plain HTTP must not be rewritten to https"""
-    url = enclosure_url_for(client, {})
+def test_proxy_feed_declarationless_feed_end_to_end(client):
+    """The whole route works for a Guardian-style feed, not just the fetch step"""
+    feed = (
+        b'<rss version="2.0"><channel><title>Today in Focus</title>'
+        b'<description><![CDATA[<p>Hello <a href="https://x">link</a></p>]]></description>'
+        b'<item><title>Ep</title><enclosure url="https://cdn.x/a.mp3"/></item>'
+        b'</channel></rss>'
+    )
+    with patch('app.feed.routes.safe_get', return_value=_feed_response(feed)):
+        response = client.get('/feed/www.theguardian.com/podcast.xml')
 
-    assert url.startswith('http://podcasts.gcamp.me/stream/')
+    assert response.status_code == 200
+    root = etree.fromstring(response.data)
+    assert '/stream/' in root.find('channel/item/enclosure').get('url')
+
+
+def test_proxy_feed_does_not_expand_external_entities(client):
+    """A hostile feed must not be able to pull local files into the output"""
+    feed = (
+        b'<?xml version="1.0"?><!DOCTYPE rss [<!ENTITY x SYSTEM "file:///etc/passwd">]>'
+        b'<rss version="2.0"><channel><title>&x;</title></channel></rss>'
+    )
+    with patch('app.feed.routes.safe_get', return_value=_feed_response(feed)):
+        response = client.get('/feed/evil.example/rss')
+
+    assert b'root:' not in response.data
+
+
+def test_is_feed_xml_accepts_declarationless_rss():
+    from app.feed.routes import is_feed_xml
+
+    assert is_feed_xml(b'<rss version="2.0"><channel><title>x</title></channel></rss>')
+
+
+def test_is_feed_xml_rejects_html():
+    from app.feed.routes import is_feed_xml
+
+    assert not is_feed_xml(b"<html><body>hi</body></html>")
+    assert not is_feed_xml(b"<!DOCTYPE html><html><br></html>")

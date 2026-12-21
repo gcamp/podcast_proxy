@@ -4,7 +4,7 @@ import base64
 import logging
 from datetime import datetime
 import app
-from app.utils import check_file_mime, read_capped, safe_get, sign_stream_url
+from app.utils import read_capped, safe_get, sign_stream_url
 from flask import Response, current_app, url_for, request
 from urllib.parse import urlparse
 from lxml import etree
@@ -40,6 +40,16 @@ def create_proxied_stream_url(original_url: str) -> str:
     )
 
 
+def is_feed_xml(content: bytes) -> bool:
+    """True if content is well-formed XML whose root element is RSS, Atom or RDF"""
+    try:
+        parser = etree.XMLParser(resolve_entities=False, no_network=True)
+        root = etree.fromstring(content, parser=parser)
+    except etree.XMLSyntaxError:
+        return False
+    return etree.QName(root).localname in {"rss", "feed", "RDF"}
+
+
 def fetch_rss_feed(feed_url: str) -> str | None:
     """Get RSS feed XML"""
     try:
@@ -50,8 +60,10 @@ def fetch_rss_feed(feed_url: str) -> str | None:
 
             content = read_capped(response, MAX_FEED_BYTES)
 
-            rss_mime_types = {"application/xml", "application/rss+xml", "text/xml"}
-            check_file_mime(content, rss_mime_types)
+            # Parse rather than sniff: libmagic reads only the first 1KB and calls
+            # declaration-less feeds with HTML in their show notes (e.g. The Guardian) HTML
+            if not is_feed_xml(content):
+                raise ValueError("Content is not an RSS, Atom or RDF feed")
 
             # XML defaults to UTF-8 when the response declares no charset
             return content.decode(response.encoding or "utf-8", errors="replace")
