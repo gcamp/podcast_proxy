@@ -11,7 +11,10 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
-MAX_REDIRECTS = 5
+# Podcast links stack tracking prefixes (pdrl.fm -> podtrac -> swap.fm -> CDN
+# -> tritondigital session...), and 6 hops is common, so 5 refused real
+# episodes. Every hop is still re-checked by check_hostname.
+MAX_REDIRECTS = 10
 
 # (connect, read). The read timeout is the gap allowed between chunks rather than
 # a budget for the whole transfer, so a slow episode still downloads while a
