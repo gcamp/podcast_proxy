@@ -10,6 +10,7 @@ EXTERNAL_PROXY: str | None = os.getenv("EXTERNAL_PROXY")
 ENABLE_STREAMING_SAFETY_CHECK: bool = (
     os.getenv("ENABLE_STREAMING_SAFETY_CHECK", "false").lower() == "true"
 )
+TRUSTED_PROXY_COUNT: int = int(os.getenv("TRUSTED_PROXY_COUNT", "0"))
 
 # Responses that relay upstream content get no script, plugin or same-origin
 # rights, so a crafted feed or "episode" cannot run as podcasts.<your domain>
@@ -21,6 +22,7 @@ def parse_host_list(value: str | None) -> frozenset[str]:
     return frozenset(
         host.strip().lower() for host in (value or "").split(",") if host.strip()
     )
+
 
 class BlockAllCookies(cookiejar.DefaultCookiePolicy):
     """Refuse to store or send cookies.
@@ -65,18 +67,25 @@ def create_app() -> Flask:
             response.headers["Content-Security-Policy"] = UNTRUSTED_CONTENT_CSP
         return response
 
-    # Feeds embed absolute URLs built from request.scheme. A tunnel or reverse
-    # proxy terminates TLS and reaches us over plain HTTP, so without this every
-    # enclosure URL is handed to podcast clients as http://. Only the scheme is
-    # trusted, and only one hop.
-    app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1)  # type: ignore[method-assign]
-
     logging.basicConfig(
         level=logging.INFO, format="[%(asctime)s] [%(levelname)s] %(message)s"
     )
 
     logging.info(f"Using proxy server: {EXTERNAL_PROXY}")
     logging.info(f"Streaming safety check enabled: {ENABLE_STREAMING_SAFETY_CHECK}")
+    logging.info(f"Trusted reverse proxy count: {TRUSTED_PROXY_COUNT}")
+
+    if TRUSTED_PROXY_COUNT > 0:
+        # Trust X-Forwarded-Proto/Host/For from this many reverse proxy hops so
+        # request.scheme/host reflect the client-facing address, not the
+        # (typically plain HTTP) hop from the reverse proxy to this app.
+        app.wsgi_app = ProxyFix(  # type: ignore[method-assign]
+            app.wsgi_app,
+            x_for=TRUSTED_PROXY_COUNT,
+            x_proto=TRUSTED_PROXY_COUNT,
+            x_host=TRUSTED_PROXY_COUNT,
+        )
+
     if not app.config["STREAM_SIGNING_KEY"]:
         logging.warning(
             "STREAM_SIGNING_KEY is not set: /stream/ will fetch any URL it is given"
